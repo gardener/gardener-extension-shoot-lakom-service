@@ -547,7 +547,7 @@ func getGardenPodLabels(virtualGarden bool) map[string]string {
 }
 
 // getClientKeys retrieves the client keys from a referenced secret resource.
-func getClientKeys(ctx context.Context, client client.Client, resources []gardencorev1beta1.NamedResourceReference, resourceName, namespace string) ([]byte, error) {
+func getClientKeys(ctx context.Context, c client.Client, resources []gardencorev1beta1.NamedResourceReference, resourceName, namespace string, fromRef bool) ([]byte, error) {
 	ref := v1beta1helper.GetResourceByName(resources, resourceName)
 	if ref == nil {
 		return nil, fmt.Errorf("failed to find referenced resource with name %s", resourceName)
@@ -556,15 +556,16 @@ func getClientKeys(ctx context.Context, client client.Client, resources []garden
 		return nil, fmt.Errorf("references resource with name %s is not of kind 'Secret'", resourceName)
 	}
 
-	refSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ref.ResourceRef.Name,
-			Namespace: namespace,
-		},
-	}
+	refSecret := &corev1.Secret{}
 
-	if err := controller.GetObjectByReference(ctx, client, &ref.ResourceRef, namespace, refSecret); err != nil {
-		return nil, fmt.Errorf("failed to read referenced secret %s%s for reference %s: %w", v1beta1constants.ReferencedResourcesPrefix, ref.ResourceRef.Name, resourceName, err)
+	if fromRef {
+		if err := controller.GetObjectByReference(ctx, c, &ref.ResourceRef, namespace, refSecret); err != nil {
+			return nil, fmt.Errorf("failed to read referenced secret %s%s for reference %s: %w", v1beta1constants.ReferencedResourcesPrefix, ref.ResourceRef.Name, resourceName, err)
+		}
+	} else {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.ResourceRef.Name}, refSecret); err != nil {
+			return nil, fmt.Errorf("failed to read secret %s for reference %s: %w", ref.ResourceRef.Name, resourceName, err)
+		}
 	}
 
 	clientKeys, ok := refSecret.Data["keys"]
@@ -634,7 +635,7 @@ func (a *actuator) buildShootClusterContext(ctx context.Context, logger logr.Log
 	if err := a.prepareTLSSecrets(ctx, clusterCtx, configs); err != nil {
 		return nil, err
 	}
-	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, cluster.Shoot.Spec.Resources); err != nil {
+	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, cluster.Shoot.Spec.Resources, true); err != nil {
 		return nil, err
 	}
 
@@ -680,7 +681,7 @@ func (a *actuator) buildSeedClusterContext(ctx context.Context, logger logr.Logg
 		return nil, err
 	}
 
-	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, a.serviceConfig.SeedResources); err != nil {
+	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, a.serviceConfig.SeedResources, true); err != nil {
 		return nil, err
 	}
 
@@ -737,7 +738,7 @@ func (a *actuator) buildGardenClusterContext(ctx context.Context, logger logr.Lo
 	if err := a.prepareTLSSecrets(ctx, clusterCtx, configs); err != nil {
 		return nil, err
 	}
-	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, garden.Spec.Resources); err != nil {
+	if err := a.prepareAdmissionConfig(ctx, ex, clusterCtx, garden.Spec.Resources, false); err != nil {
 		return nil, err
 	}
 
@@ -767,6 +768,7 @@ func (a *actuator) prepareAdmissionConfig(
 	ex *extensionsv1alpha1.Extension,
 	clusterCtx *clusterContext,
 	namedResourceRef []gardencorev1beta1.NamedResourceReference,
+	fromRef bool,
 ) error {
 	clusterCtx.providerConfig = &lakom.LakomConfig{}
 	if ex.Spec.ProviderConfig != nil {
@@ -801,6 +803,7 @@ func (a *actuator) prepareAdmissionConfig(
 			namedResourceRef,
 			*clusterCtx.providerConfig.TrustedKeysResourceName,
 			clusterCtx.namespace,
+			fromRef,
 		)
 		if err != nil {
 			return fmt.Errorf("failed to get the additional keys: %w", err)
