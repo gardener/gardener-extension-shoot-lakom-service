@@ -421,24 +421,42 @@ var _ = Describe("Actuator", func() {
 			},
 			Data: dataNoKeys,
 		}
+		plainSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
+			Data:       data,
+		}
 
 		Expect(fakeclient.Create(ctx, secret)).ToNot(HaveOccurred())
 		Expect(fakeclient.Create(ctx, secretNoKeys)).ToNot(HaveOccurred())
+		Expect(fakeclient.Create(ctx, plainSecret)).ToNot(HaveOccurred())
 
-		It("Should return the secret when the resource is correct", func() {
-			result, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace)
+		It("Should return the secret resolved by its prefixed name when fromRef is true", func() {
+			result, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace, true)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result).To(Equal(secretData))
 		})
 
+		It("Should return the secret resolved by its plain name when fromRef is false", func() {
+			result, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result).To(Equal(secretData))
+		})
+
+		It("Should not resolve the prefixed secret when fromRef is false", func() {
+			_, err := getClientKeys(ctx, fakeclient, resources, resourceNoKeysName, namespace, false)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("failed to read secret " + secretNoKeysName + " for reference " + resourceNoKeysName))
+			Expect(err.Error()).ToNot(ContainSubstring(prefixedSecretNoKeysName))
+		})
+
 		It("Should return an err if the resource is not found", func() {
-			_, err := getClientKeys(ctx, fakeclient, resources[0:0], resourceName, namespace)
+			_, err := getClientKeys(ctx, fakeclient, resources[0:0], resourceName, namespace, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to find referenced resource with name " + resourceName))
 		})
 
 		It("Should return an err if the resource list is nil", func() {
-			_, err := getClientKeys(ctx, fakeclient, nil, resourceName, namespace)
+			_, err := getClientKeys(ctx, fakeclient, nil, resourceName, namespace, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to find referenced resource with name " + resourceName))
 		})
@@ -448,7 +466,7 @@ var _ = Describe("Actuator", func() {
 			prefixedWrongName := v1beta1constants.ReferencedResourcesPrefix + wrongName
 			resources[0].ResourceRef.Name = wrongName
 
-			_, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace)
+			_, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to read referenced secret " + prefixedWrongName + " for reference " + resourceName))
 		})
@@ -456,13 +474,13 @@ var _ = Describe("Actuator", func() {
 		It("Should return an err if the reference is found, but its kind is not 'Secret'", func() {
 			resources[0].ResourceRef.Kind = "ConfigMap"
 
-			_, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace)
+			_, err := getClientKeys(ctx, fakeclient, resources, resourceName, namespace, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("references resource with name " + resourceName + " is not of kind 'Secret'"))
 		})
 
 		It("Should return an err if the Secret does not contains a 'keys' key in its data", func() {
-			_, err := getClientKeys(ctx, fakeclient, resources, resourceNoKeysName, namespace)
+			_, err := getClientKeys(ctx, fakeclient, resources, resourceNoKeysName, namespace, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("secret " + namespace + "/" + prefixedSecretNoKeysName + " is missing data key 'keys'"))
 		})
@@ -529,12 +547,12 @@ var _ = Describe("Actuator", func() {
 		It("Should not resolve keys when trustedKeysResourceName is unset", func() {
 			clusterCtx := &clusterContext{namespace: namespace}
 			// nil resource list is fine here: no trusted keys requested.
-			Expect(a.prepareAdmissionConfig(ctx, newExtension(nil), clusterCtx, nil)).ToNot(HaveOccurred())
+			Expect(a.prepareAdmissionConfig(ctx, newExtension(nil), clusterCtx, nil, true)).ToNot(HaveOccurred())
 		})
 
 		It("Should return an err when trustedKeysResourceName is set but the resource list is empty", func() {
 			clusterCtx := &clusterContext{namespace: namespace}
-			err := a.prepareAdmissionConfig(ctx, newExtension(ptr.To(resourceName)), clusterCtx, nil)
+			err := a.prepareAdmissionConfig(ctx, newExtension(ptr.To(resourceName)), clusterCtx, nil, true)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to find referenced resource with name " + resourceName))
 		})
@@ -552,7 +570,7 @@ var _ = Describe("Actuator", func() {
 			})).ToNot(HaveOccurred())
 
 			clusterCtx := &clusterContext{namespace: namespace}
-			Expect(a.prepareAdmissionConfig(ctx, newExtension(ptr.To(resourceName)), clusterCtx, resources)).ToNot(HaveOccurred())
+			Expect(a.prepareAdmissionConfig(ctx, newExtension(ptr.To(resourceName)), clusterCtx, resources, true)).ToNot(HaveOccurred())
 			Expect(string(clusterCtx.lakomPublicKeysConfig)).To(ContainSubstring("client-01"))
 		})
 	})
