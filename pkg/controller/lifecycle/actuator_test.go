@@ -624,7 +624,7 @@ var _ = Describe("Actuator", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				manifests := strings.Split(string(data), "\n---\n") // Just '---\n' does not work because of the header/footer in the public keys that match the same manifest separator
-				Expect(manifests).To(HaveLen(7))
+				Expect(manifests).To(HaveLen(9))
 
 				for i := range manifests { // Re-add the trailing '\n' removed during the split from the separator above
 					if i < len(manifests)-1 {
@@ -640,6 +640,8 @@ var _ = Describe("Actuator", func() {
 					expectedSeedServiceAccount(namespace, shootAccessServiceAccountName),
 					expectedSeedVPA(namespace),
 					expectedSeedServiceMonitor(namespace),
+					expectedPrometheusRule("shoot", constants.ExtensionServiceName, namespace, true),
+					expectedDashboardConfigMap(constants.ExtensionServiceName, namespace, "shoot", true),
 				))
 			},
 			Entry("Default config", false, false, false),
@@ -714,7 +716,7 @@ var _ = Describe("Actuator", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				manifests := strings.Split(string(data), "\n---\n") // Just '---\n' does not work because of the header/footer in the public keys that match the same manifest separator
-				Expect(manifests).To(HaveLen(7))
+				Expect(manifests).To(HaveLen(8))
 
 				for i := range manifests { // Re-add the trailing '\n' removed during the split from the separator above
 					if i < len(manifests)-1 {
@@ -730,6 +732,7 @@ var _ = Describe("Actuator", func() {
 					expectedGardenVirtualServiceAccount(),
 					expectedGardenVirtualVPA(),
 					expectedGardenVirtualServiceMonitor(),
+					expectedPrometheusRule("garden", constants.GardenVirtualExtensionServiceName, namespace, false),
 				))
 			},
 			Entry("Default config", false, false, false),
@@ -798,7 +801,7 @@ var _ = Describe("Actuator", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				manifests := strings.Split(string(data), "\n---\n") // Just '---\n' does not work because of the header/footer in the public keys that match the same manifest separator
-				Expect(manifests).To(HaveLen(9))
+				Expect(manifests).To(HaveLen(11))
 
 				for i := range manifests { // Re-add the trailing '\n' removed during the split from the separator above
 					if i < len(manifests)-1 {
@@ -816,6 +819,8 @@ var _ = Describe("Actuator", func() {
 					expectedGardenRuntimeClusterRoleBinding(),
 					expectedGardenRuntimeVPA(),
 					expectedGardenRuntimeServiceMonitor(),
+					expectedPrometheusRule("garden", constants.GardenRuntimeExtensionServiceName, namespace, true),
+					expectedDashboardConfigMap(constants.GardenRuntimeExtensionServiceName, "garden", "garden", true),
 				))
 			},
 			Entry("Default config", false, false, false),
@@ -884,7 +889,7 @@ var _ = Describe("Actuator", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				manifests := strings.Split(string(data), "\n---\n") // Just '---\n' does not work because of the header/footer in the public keys that match the same manifest separator
-				Expect(manifests).To(HaveLen(8))
+				Expect(manifests).To(HaveLen(12))
 
 				for i := range manifests { // Re-add the trailing '\n' removed during the split from the separator above
 					if i < len(manifests)-1 {
@@ -901,6 +906,10 @@ var _ = Describe("Actuator", func() {
 					expectedSeedRuntimeClusterRole(),
 					expectedSeedRuntimeClusterRoleBinding(),
 					expectedSeedRuntimeVPA(),
+					expectedSeedRuntimeServiceMonitor(),
+					expectedPrometheusRule("seed", constants.SeedExtensionServiceName, namespace, false),
+					expectedSeedRuntimeScrapeEgressNetworkPolicy(),
+					expectedDashboardConfigMap(constants.SeedExtensionServiceName, "garden", "seed", false),
 				))
 			},
 			Entry("Default config", false, false, false),
@@ -1347,6 +1356,94 @@ spec:
 `
 }
 
+func expectedPrometheusRule(prometheusInstance, serviceName, namespace string, includeAPIServerAlerts bool) string {
+	apiServerAlert := ""
+	if includeAPIServerAlerts {
+		apiServerAlert = `    - alert: LakomWebhookCallErrors
+      annotations:
+        description: The kube-apiserver has been failing to call the lakom admission
+          webhook (error_type=calling_webhook_error) for the last 10 minutes. As the
+          webhook failure policy is Fail, affected pod admissions are being blocked.
+        summary: The API server cannot call the lakom webhook
+      expr: sum(rate(apiserver_admission_webhook_rejection_count{name=~".*lakom\\.service\\.extensions\\.gardener\\.cloud",error_type="calling_webhook_error"}[10m]))
+        by (name) > 0
+      for: 10m
+      labels:
+        service: lakom
+        severity: warning
+`
+	}
+	return `apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    prometheus: ` + prometheusInstance + `
+  name: ` + prometheusInstance + `-` + serviceName + `
+  namespace: ` + namespace + `
+spec:
+  groups:
+  - name: lakom.rules
+    rules:
+    - alert: LakomHighSignatureVerificationErrorRate
+      annotations:
+        description: The lakom image signature verification error rate is above 5%
+          for the last 10 minutes. Image admission might be failing.
+        summary: Lakom has a high image signature verification error rate
+      expr: sum(rate(lakom_admission_controller_image_signature_check_errors_total{job="` + serviceName + `"}[10m]))
+        / ((sum(rate(lakom_admission_controller_image_signature_check_total{job="` + serviceName + `"}[10m]))
+        or vector(0)) + sum(rate(lakom_admission_controller_image_signature_check_errors_total{job="` + serviceName + `"}[10m])))
+        > 0.05
+      for: 10m
+      labels:
+        service: lakom
+        severity: warning
+    - alert: LakomHighTagResolutionErrorRate
+      annotations:
+        description: The lakom image tag-to-digest resolution error rate is above
+          5% for the last 10 minutes. Image admission might be failing.
+        summary: Lakom has a high tag resolution error rate
+      expr: sum(rate(lakom_admission_controller_resolved_tags_errors_total{job="` + serviceName + `"}[10m]))
+        / ((sum(rate(lakom_admission_controller_resolved_tags_total{job="` + serviceName + `"}[10m]))
+        or vector(0)) + sum(rate(lakom_admission_controller_resolved_tags_errors_total{job="` + serviceName + `"}[10m])))
+        > 0.05
+      for: 10m
+      labels:
+        service: lakom
+        severity: warning
+    - alert: LakomDown
+      annotations:
+        description: No lakom instance has been reachable by Prometheus for the last
+          10 minutes. The lakom admission controller might be down or not scraped.
+        summary: Lakom is down
+      expr: sum(up{job="` + serviceName + `"}) == 0 or absent(up{job="` + serviceName + `"})
+      for: 10m
+      labels:
+        service: lakom
+        severity: warning
+` + apiServerAlert
+}
+
+func expectedDashboardConfigMap(serviceName, namespace, dashboardType string, includeAPIServerPanels bool) string {
+	datasource := "prometheus-" + dashboardType
+	if dashboardType == "shoot" {
+		datasource = "prometheus"
+	}
+	dashboardJSON := lakomDashboard(dashboardUID(dashboardType), dashboardTitle(dashboardType), datasource, includeAPIServerPanels)
+	indented := "    " + strings.ReplaceAll(strings.TrimRight(dashboardJSON, "\n"), "\n", "\n    ")
+	return `apiVersion: v1
+data:
+  lakom-dashboard.json: |
+` + indented + `
+kind: ConfigMap
+metadata:
+  labels:
+    component: lakom
+    dashboard.monitoring.gardener.cloud/` + dashboardType + `: "true"
+  name: ` + serviceName + `-dashboards
+  namespace: ` + namespace + `
+`
+}
+
 func expectedSeedDeployment(replicas int32, namespace, genericKubeconfigSecretName, shootAccessSecretName, image, lakomConfigConfigMapName, serverTLSSecretName, useOnlyImagePullSecrets, allowUntrustedImages, allowInsecureRegistries string) string {
 	var (
 		genericKubeconfigSecretNameAnnotationKey = references.AnnotationKey("secret", genericKubeconfigSecretName)
@@ -1783,7 +1880,7 @@ func expectedGardenVirtualService() string {
 kind: Service
 metadata:
   annotations:
-    networking.resources.gardener.cloud/from-all-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
+    networking.resources.gardener.cloud/from-all-garden-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
     networking.resources.gardener.cloud/from-all-webhook-targets-allowed-ports: '[{"protocol":"TCP","port":10250}]'
   labels:
     app.kubernetes.io/name: lakom
@@ -1854,8 +1951,8 @@ func expectedGardenVirtualServiceMonitor() string {
 kind: ServiceMonitor
 metadata:
   labels:
-    prometheus: garden-virtual
-  name: garden-virtual-extension-shoot-lakom-service-garden-virtual
+    prometheus: garden
+  name: garden-extension-shoot-lakom-service-garden-virtual
   namespace: garden
 spec:
   endpoints:
@@ -1868,7 +1965,6 @@ spec:
   namespaceSelector: {}
   selector:
     matchLabels:
-      app.kubernetes.io/instance: extension-shoot-lakom-service-garden-virtual
       app.kubernetes.io/name: lakom
       app.kubernetes.io/part-of: shoot-lakom-service
 `
@@ -1919,6 +2015,7 @@ spec:
         app.kubernetes.io/part-of: shoot-lakom-service
         networking.gardener.cloud/to-blocked-cidrs: allowed
         networking.gardener.cloud/to-dns: allowed
+        networking.gardener.cloud/to-private-networks: allowed
         networking.gardener.cloud/to-public-networks: allowed
         networking.gardener.cloud/to-runtime-apiserver: allowed
     spec:
@@ -2028,8 +2125,11 @@ func expectedGardenRuntimeService() string {
 kind: Service
 metadata:
   annotations:
-    networking.resources.gardener.cloud/from-all-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
+    networking.resources.gardener.cloud/from-all-garden-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
     networking.resources.gardener.cloud/from-all-webhook-targets-allowed-ports: '[{"protocol":"TCP","port":10250}]'
+    networking.resources.gardener.cloud/from-world-to-ports: '[{"protocol":"TCP","port":10250}]'
+    networking.resources.gardener.cloud/namespace-selectors: '[{"matchLabels":{"kubernetes.io/metadata.name":"garden"}}]'
+    networking.resources.gardener.cloud/pod-label-selector-namespace-alias: extensions
   labels:
     app.kubernetes.io/name: lakom
     app.kubernetes.io/part-of: shoot-lakom-service
@@ -2136,8 +2236,8 @@ func expectedGardenRuntimeServiceMonitor() string {
 kind: ServiceMonitor
 metadata:
   labels:
-    prometheus: garden-runtime
-  name: garden-runtime-extension-shoot-lakom-service-garden-runtime
+    prometheus: garden
+  name: garden-extension-shoot-lakom-service-garden-runtime
   namespace: lakom-system
 spec:
   endpoints:
@@ -2150,7 +2250,6 @@ spec:
   namespaceSelector: {}
   selector:
     matchLabels:
-      app.kubernetes.io/instance: extension-shoot-lakom-service-garden-runtime
       app.kubernetes.io/name: lakom
       app.kubernetes.io/part-of: shoot-lakom-service
 `
@@ -2307,8 +2406,11 @@ func expectedSeedRuntimeService() string {
 kind: Service
 metadata:
   annotations:
-    networking.resources.gardener.cloud/from-all-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
+    networking.resources.gardener.cloud/from-all-seed-scrape-targets-allowed-ports: '[{"protocol":"TCP","port":8080}]'
     networking.resources.gardener.cloud/from-all-webhook-targets-allowed-ports: '[{"protocol":"TCP","port":10250}]'
+    networking.resources.gardener.cloud/from-world-to-ports: '[{"protocol":"TCP","port":10250}]'
+    networking.resources.gardener.cloud/namespace-selectors: '[{"matchLabels":{"kubernetes.io/metadata.name":"garden"}}]'
+    networking.resources.gardener.cloud/pod-label-selector-namespace-alias: extensions
   labels:
     app.kubernetes.io/name: lakom
     app.kubernetes.io/part-of: shoot-lakom-service
@@ -2331,6 +2433,64 @@ spec:
   type: ClusterIP
 status:
   loadBalancer: {}
+`
+}
+
+func expectedSeedRuntimeServiceMonitor() string {
+	return `apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    prometheus: seed
+  name: seed-extension-shoot-lakom-service-seed
+  namespace: kube-system
+spec:
+  endpoints:
+  - metricRelabelings:
+    - action: keep
+      regex: ^(lakom_.*|controller_runtime_webhook_.*)$
+      sourceLabels:
+      - __name__
+    port: metrics
+  namespaceSelector: {}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lakom
+      app.kubernetes.io/part-of: shoot-lakom-service
+`
+}
+
+func expectedSeedRuntimeScrapeEgressNetworkPolicy() string {
+	return `apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    gardener.cloud/description: Allows egress from the seed Prometheus to the lakom
+      metrics endpoint in the kube-system namespace. Hand-authored because GRM does
+      not manage NetworkPolicies for Services in kube-system.
+  labels:
+    app.kubernetes.io/name: lakom
+    app.kubernetes.io/part-of: shoot-lakom-service
+  name: egress-to-kube-system-extension-shoot-lakom-service-seed-metrics
+  namespace: garden
+spec:
+  egress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: lakom
+          app.kubernetes.io/part-of: shoot-lakom-service
+  podSelector:
+    matchLabels:
+      networking.resources.gardener.cloud/to-all-seed-scrape-targets: allowed
+  policyTypes:
+  - Egress
 `
 }
 
