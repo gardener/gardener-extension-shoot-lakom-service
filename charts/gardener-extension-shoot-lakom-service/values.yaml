@@ -51,8 +51,8 @@ controllers:
     #     -----BEGIN PUBLIC KEY-----
     #     abcd
     #     -----END PUBLIC KEY-----
-  healthPort: 8080
-  metricsPort: 8081
+  healthPort: "{{ index .Values.usablePorts 2 }}"
+  metricsPort: "{{ index .Values.usablePorts 0 }}"
   useOnlyImagePullSecrets: false
   allowUntrustedImages: false
   allowInsecureRegistries: false
@@ -69,3 +69,8 @@ gardener:
       settings:
         topologyAwareRouting:
           enabled: false
+
+usablePorts:
+- 8081  # metrics
+- 10250 # webhook server
+- 8080  # healthcheck
