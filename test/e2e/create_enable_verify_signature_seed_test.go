@@ -42,10 +42,8 @@ const (
 )
 
 // seedTrustedKeysSecretName is the name under which the trusted-keys Secret is created in the garden cluster's
-// "garden" namespace. Unlike the garden extension (where the operator does not copy Garden.Spec.Resources, so the
-// test must pre-create a "ref-"-prefixed Secret), for a seed-class extension gardenlet copies the referenced
-// Secret into the seed's "garden" namespace with a "ref-" prefix. So here the source Secret is created with the
-// UNprefixed ref name, and gardenlet adds the prefix when copying it to the seed.
+// "garden" namespace. Gardenlet copies it into the seed's "garden" namespace with a "ref-" prefix, which is the
+// object lakom resolves the reference to.
 const seedTrustedKeysSecretName = seedTrustedKeysRefName
 
 var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
@@ -119,11 +117,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 
 			By("Enable the lakom seed extension with a trusted key")
 			patch := client.MergeFrom(seedContext.Seed.DeepCopy())
-			// resourceName is the UNprefixed ref name: gardenlet copies the referenced Secret into the seed's
-			// "garden" namespace with a "ref-" prefix, and the lakom actuator re-adds the "ref-" prefix when
-			// resolving the reference. keysSecret is passed only so Kind/APIVersion are derived from the real
-			// object via the scheme.
-			Expect(common.AddOrUpdateSeedResourceReference(seedContext.Seed, seedTrustedKeysRefName, keysSecret, seedTrustedKeysRefName, seedContext.GardenClient.Scheme())).To(Succeed())
+			Expect(common.AddOrUpdateSeedResourceReference(seedContext.Seed, seedTrustedKeysRefName, keysSecret, keysSecret.Name, seedContext.GardenClient.Scheme())).To(Succeed())
 			Expect(common.AddOrUpdateSeedLakomExtensionWithTrustedKeys(seedContext.Seed, seedTrustedKeysRefName)).To(Succeed())
 			Expect(seedContext.GardenClient.Patch(ctx, seedContext.Seed, patch)).To(Succeed())
 

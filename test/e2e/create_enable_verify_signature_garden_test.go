@@ -41,11 +41,9 @@ const (
 	// referenced from the lakom providerConfig via trustedKeysResourceName.
 	gardenTrustedKeysRefName = "lakom-e2e-garden-keys"
 
-	// gardenTrustedKeysSecretName is the actual Secret name the lakom garden actuator resolves the reference to.
-	// Gardener resolves NamedResourceReferences by prefixing the referenced object name with "ref-" (see
-	// extensions/pkg/controller.GetObjectByReference), and — unlike gardenlet for shoots — the operator does not
-	// copy Garden.Spec.Resources into "ref-"-prefixed objects. So the test must create the Secret already prefixed.
-	gardenTrustedKeysSecretName = v1beta1constants.ReferencedResourcesPrefix + gardenTrustedKeysRefName
+	// gardenTrustedKeysSecretName is the name of the trusted-keys Secret in the runtime cluster's "garden"
+	// namespace. The operator does not copy Garden.Spec.Resources, so lakom reads this Secret by its plain name.
+	gardenTrustedKeysSecretName = gardenTrustedKeysRefName
 )
 
 var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
@@ -129,11 +127,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 
 			By("Enable the lakom garden extension with a trusted key")
 			patch := client.MergeFrom(gardenContext.Garden.DeepCopy())
-			// resourceName is the UNprefixed ref name, not keysSecret.Name: the operator does not copy
-			// Garden.Spec.Resources into "ref-"-prefixed objects (see gardenTrustedKeysSecretName above), and
-			// the lakom actuator re-adds the "ref-" prefix when resolving the reference. keysSecret is passed
-			// only so Kind/APIVersion are derived from the real object via the scheme.
-			Expect(common.AddOrUpdateGardenResourceReference(gardenContext.Garden, gardenTrustedKeysRefName, keysSecret, gardenTrustedKeysRefName, gardenContext.GardenClient.Scheme())).To(Succeed())
+			Expect(common.AddOrUpdateGardenResourceReference(gardenContext.Garden, gardenTrustedKeysRefName, keysSecret, keysSecret.Name, gardenContext.GardenClient.Scheme())).To(Succeed())
 			Expect(common.AddOrUpdateGardenLakomExtensionWithTrustedKeys(gardenContext.Garden, gardenTrustedKeysRefName)).To(Succeed())
 			Expect(gardenContext.GardenClient.Patch(ctx, gardenContext.Garden, patch)).To(Succeed())
 
