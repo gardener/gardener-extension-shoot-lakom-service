@@ -39,6 +39,10 @@ const (
 
 	// localSeedName is the name of the seed registered by the gardenlet in the local gardener landscape.
 	localSeedName = "local"
+
+	// seedReferenceAllowlistAnnotation lists the seeds allowed to reference a resource.
+	// TODO(h-mavrodiev): Use v1beta1constants.AnnotationSeedNames once github.com/gardener/gardener is >= v1.155.0.
+	seedReferenceAllowlistAnnotation = "seed.gardener.cloud/names"
 )
 
 // seedTrustedKeysSecretName is the name under which the trusted-keys Secret is created in the garden cluster's
@@ -107,6 +111,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			_, err = controllerutils.GetAndCreateOrMergePatch(ctx, seedContext.GardenClient, keysSecret, func() error {
 				// Since gardener v1.157 (AllowlistSeedReferences), a Secret referenced in Seed.Spec.Resources must
 				// allowlist the seed, otherwise the Seed update is rejected.
+				metav1.SetMetaDataAnnotation(&keysSecret.ObjectMeta, seedReferenceAllowlistAnnotation, localSeedName)
 				keys, err := common.TrustedKeysYAML("lakom-e2e-seed-key", publicKeyPEM)
 				keysSecret.StringData = map[string]string{"keys": keys}
 				return err

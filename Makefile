@@ -158,9 +158,16 @@ test-cov:
 test-clean:
 	@bash $(GARDENER_HACK_DIR)/test-cover-clean.sh
 
+# test-e2e-local runs all e2e suites against a running local landscape with the extension already deployed
+# (extension-operator-up). The lifecycle suite runs before the e2e configuration is applied.
 .PHONY: test-e2e-local
-test-e2e-local: $(GINKGO)
-	KUBECONFIG=$(VIRTUAL_KUBECONFIG) ./hack/test-e2e-local.sh --procs=$(PARALLEL_E2E_TESTS) $(LABEL_FILTER) ./test/e2e/shoot/... ./test/e2e/seed/...
+test-e2e-local:
+	$(MAKE) test-e2e-local-lifecycle
+	KUBECONFIG=$(RUNTIME_KUBECONFIG) $(MAKE) extension-operator-e2e-up
+	$(MAKE) test-e2e-local-signature
+	$(MAKE) test-e2e-local-garden
+	$(MAKE) test-e2e-local-seed
+	KUBECONFIG=$(RUNTIME_KUBECONFIG) $(MAKE) extension-operator-e2e-down
 
 .PHONY: test-e2e-local-lifecycle
 test-e2e-local-lifecycle: $(GINKGO)
@@ -207,13 +214,8 @@ extension-operator-up: $(SKAFFOLD) $(KIND) $(HELM) $(KUBECTL)
 extension-operator-down: $(SKAFFOLD) $(HELM) $(KUBECTL)
 	$(SKAFFOLD) delete
 
-extension-operator-e2e-up extension-operator-e2e-down: export SKAFFOLD_DEFAULT_REPO = registry.local.gardener.cloud:5001
-extension-operator-e2e-up extension-operator-e2e-down: export SKAFFOLD_PUSH = true
-extension-operator-e2e-up extension-operator-e2e-down: export SKAFFOLD_LABEL = skaffold.dev/run-id=extension-local
-extension-operator-e2e-up extension-operator-e2e-down: export SKAFFOLD_FILENAME = skaffold-operator.yaml
-extension-operator-e2e-up: $(SKAFFOLD) $(KIND) $(HELM) $(KUBECTL)
-	@GARDENER_HACK_DIR=$(GARDENER_HACK_DIR) EFFECTIVE_VERSION=$(EFFECTIVE_VERSION) \
-		$(SKAFFOLD) --cache-artifacts=false -p e2e run
+extension-operator-e2e-up: $(KUBECTL)
+	@$(HACK_DIR)/extension-operator-e2e-configure.sh up
 
-extension-operator-e2e-down: $(SKAFFOLD) $(HELM) $(KUBECTL)
-	$(SKAFFOLD) -p e2e delete
+extension-operator-e2e-down: $(KUBECTL)
+	@$(HACK_DIR)/extension-operator-e2e-configure.sh down

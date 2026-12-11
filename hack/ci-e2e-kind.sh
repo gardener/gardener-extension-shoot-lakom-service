@@ -37,12 +37,6 @@ make -C "$REPO_ROOT/gardener" gardener-up
 RUNTIME_KUBECONFIG="$GARDENER_REPO_ROOT/dev-setup/kubeconfigs/runtime/kubeconfig"
 
 KUBECONFIG="$RUNTIME_KUBECONFIG" make extension-operator-up
-make test-e2e-local-lifecycle
-
-KUBECONFIG="$RUNTIME_KUBECONFIG" make extension-operator-e2e-up
-make test-e2e-local-signature
-make test-e2e-local-garden
-make test-e2e-local-seed
-
-KUBECONFIG="$RUNTIME_KUBECONFIG" make extension-operator-e2e-down
+make test-e2e-local
+KUBECONFIG="$RUNTIME_KUBECONFIG" make extension-operator-down
 make -C "$REPO_ROOT/gardener" gardener-down

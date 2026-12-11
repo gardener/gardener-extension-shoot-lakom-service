@@ -15,6 +15,7 @@ import (
 	"github.com/gardener/gardener-extension-shoot-lakom-service/test/common"
 
 	gardencorev1 "github.com/gardener/gardener/pkg/apis/core/v1"
+	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	seedmanagementv1alpha1 "github.com/gardener/gardener/pkg/apis/seedmanagement/v1alpha1"
@@ -136,6 +137,11 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 				common.RemoveGardenLakomExtension(gardenContext.Garden)
 				common.RemoveGardenResourceReference(gardenContext.Garden, gardenTrustedKeysRefName)
 				Expect(gardenContext.GardenClient.Patch(ctx, gardenContext.Garden, p)).To(Succeed())
+
+				Eventually(ctx, func(g Gomega) {
+					g.Expect(gardenContext.GardenClient.Get(ctx, client.ObjectKeyFromObject(gardenContext.Garden), gardenContext.Garden)).To(Succeed())
+					g.Expect(gardenReconciled(gardenContext.Garden)).To(Succeed())
+				}).WithTimeout(15 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
 
 				Eventually(ctx, func(g Gomega) {
 					err := gardenContext.GardenClient.Get(ctx, client.ObjectKey{
@@ -278,6 +284,24 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 		}, SpecTimeout(5*time.Minute))
 	})
 })
+
+// gardenReconciled returns an error unless the Garden's latest generation was reconciled successfully and is
+// healthy. It mirrors gardener's unexported gardenReconciliationSuccessful, which backs
+// ItShouldWaitForGardenToBeReconciledAndHealthy but cannot be used outside an It node.
+func gardenReconciled(garden *operatorv1alpha1.Garden) error {
+	if garden.Generation != garden.Status.ObservedGeneration {
+		return fmt.Errorf("observed generation %d does not match generation %d", garden.Status.ObservedGeneration, garden.Generation)
+	}
+	if lastOp := garden.Status.LastOperation; lastOp == nil || lastOp.State != gardencorev1beta1.LastOperationStateSucceeded {
+		return fmt.Errorf("last operation has not succeeded yet: %v", lastOp)
+	}
+	for _, condition := range garden.Status.Conditions {
+		if condition.Status != gardencorev1beta1.ConditionTrue {
+			return fmt.Errorf("condition %s is %s: %s", condition.Type, condition.Status, condition.Message)
+		}
+	}
+	return nil
+}
 
 // buildControllerDeployment returns a minimal ControllerDeployment whose helm chart OCI ref is imageRef —
 // the field the lakom garden-virtual webhook extracts and verifies (helm.ociRepository). If Helm/OCIRepository

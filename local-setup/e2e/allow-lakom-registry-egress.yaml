@@ -2,6 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# TODO(h-mavrodiev): Delete this file (and its use in hack/extension-operator-e2e-configure.sh) once
+# https://github.com/gardener/gardener-extension-shoot-lakom-service/pull/369 is merged; it ships an equivalent policy.
+
 # The `garden` namespace on the runtime cluster enforces a `deny-all` NetworkPolicy; pods opt into
 # egress via `networking.gardener.cloud/to-*=allowed` labels. The garden-virtual lakom flavour carries
 # `to-public-networks`/`to-private-networks`, but Gardener's operator egress policies deliberately

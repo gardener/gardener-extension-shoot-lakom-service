@@ -90,6 +90,11 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 				Expect(f.DeleteShootAndWaitForDeletion(ctx, f.Shoot)).To(Succeed())
 			})
 
+			By("Allow Lakom egress to the local registry")
+			ctx, cancel = context.WithTimeout(parentCtx, 1*time.Minute)
+			DeferCleanup(cancel)
+			Expect(allowLakomEgressToKindNetwork(ctx, f.ShootFramework.SeedClient.Client(), f.ShootFramework.ShootSeedNamespace())).To(Succeed())
+
 			By("Create Secret with the trusted cosign public key")
 			ctx, cancel = context.WithTimeout(parentCtx, 1*time.Minute)
 			DeferCleanup(cancel)
