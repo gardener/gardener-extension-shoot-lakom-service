@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package e2e_test
+package shoot_test
 
 import (
 	"testing"
@@ -13,5 +13,5 @@ import (
 
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "E2E Test Suite")
+	RunSpecs(t, "Lakom Shoot E2E Test Suite")
 }

@@ -23,8 +23,8 @@ import (
 )
 
 // AddOrUpdateShootResourceReference adds or updates a resource reference to the given shoot.
-func AddOrUpdateShootResourceReference(shoot *gardencorev1beta1.Shoot, resourceRefName string, resource client.Object, resourceName string, scheme *runtime.Scheme) error {
-	refs, err := addOrUpdateResourceRef(shoot.Spec.Resources, resourceRefName, resource, resourceName, scheme)
+func AddOrUpdateShootResourceReference(shoot *gardencorev1beta1.Shoot, resourceRefName string, resource client.Object, scheme *runtime.Scheme) error {
+	refs, err := addOrUpdateResourceRef(shoot.Spec.Resources, resourceRefName, resource, scheme)
 	if err != nil {
 		return err
 	}
@@ -33,8 +33,8 @@ func AddOrUpdateShootResourceReference(shoot *gardencorev1beta1.Shoot, resourceR
 }
 
 // AddOrUpdateGardenResourceReference adds or updates a resource reference to the given garden resource.
-func AddOrUpdateGardenResourceReference(garden *operatorv1alpha1.Garden, refName string, resource client.Object, resourceName string, scheme *runtime.Scheme) error {
-	refs, err := addOrUpdateResourceRef(garden.Spec.Resources, refName, resource, resourceName, scheme)
+func AddOrUpdateGardenResourceReference(garden *operatorv1alpha1.Garden, refName string, resource client.Object, scheme *runtime.Scheme) error {
+	refs, err := addOrUpdateResourceRef(garden.Spec.Resources, refName, resource, scheme)
 	if err != nil {
 		return err
 	}
@@ -43,11 +43,11 @@ func AddOrUpdateGardenResourceReference(garden *operatorv1alpha1.Garden, refName
 }
 
 // addOrUpdateResourceRef returns resources with a NamedResourceReference for refName added or updated to reference
-// resourceName. Kind and APIVersion are resolved from resource via scheme rather than hardcoded, because the
+// resource. Kind and APIVersion are resolved from resource via scheme rather than hardcoded, because the
 // garden/shoot API allows references to resources from APIs other than core/v1. A freshly-constructed typed object
 // has an empty TypeMeta, so the GVK is resolved through the scheme (apiutil.GVKForObject) rather than via
 // resource.GetObjectKind().
-func addOrUpdateResourceRef(resources []gardencorev1beta1.NamedResourceReference, refName string, resource client.Object, resourceName string, scheme *runtime.Scheme) ([]gardencorev1beta1.NamedResourceReference, error) {
+func addOrUpdateResourceRef(resources []gardencorev1beta1.NamedResourceReference, refName string, resource client.Object, scheme *runtime.Scheme) ([]gardencorev1beta1.NamedResourceReference, error) {
 	gvk, err := apiutil.GVKForObject(resource, scheme)
 	if err != nil {
 		return nil, fmt.Errorf("could not determine GroupVersionKind for resource reference %q: %w", refName, err)
@@ -58,7 +58,7 @@ func addOrUpdateResourceRef(resources []gardencorev1beta1.NamedResourceReference
 		ResourceRef: autoscalingv1.CrossVersionObjectReference{
 			Kind:       gvk.Kind,
 			APIVersion: gvk.GroupVersion().String(),
-			Name:       resourceName,
+			Name:       resource.GetName(),
 		},
 	}
 
@@ -182,8 +182,8 @@ func RemoveGardenLakomExtension(garden *operatorv1alpha1.Garden) {
 }
 
 // AddOrUpdateSeedResourceReference adds or updates a resource reference to the given seed.
-func AddOrUpdateSeedResourceReference(seed *gardencorev1beta1.Seed, resourceRefName string, resource client.Object, resourceName string, scheme *runtime.Scheme) error {
-	refs, err := addOrUpdateResourceRef(seed.Spec.Resources, resourceRefName, resource, resourceName, scheme)
+func AddOrUpdateSeedResourceReference(seed *gardencorev1beta1.Seed, resourceRefName string, resource client.Object, scheme *runtime.Scheme) error {
+	refs, err := addOrUpdateResourceRef(seed.Spec.Resources, resourceRefName, resource, scheme)
 	if err != nil {
 		return err
 	}

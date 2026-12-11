@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package e2e_test
+package garden_test
 
 import (
 	"context"
@@ -74,12 +74,12 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Push+sign a trusted image, push an untrusted image")
-			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-garden-signed", localRegistry))
+			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-garden-signed", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(common.SignImage(signedImage, signedRef, privateKey)).To(Succeed())
 			signedImageRef = signedRef
 
-			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-garden-unsigned", localRegistry))
+			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-garden-unsigned", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			unsignedImageRef = unsignedRef
 
@@ -102,10 +102,9 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			// Use GetAndCreateOrMergePatch so a Secret left over from a previous run (possibly carrying a
 			// different key) is updated to the key generated above, rather than kept stale.
 			_, err = controllerutils.GetAndCreateOrMergePatch(ctx, gardenContext.GardenClient, keysSecret, func() error {
-				keysSecret.StringData = map[string]string{
-					"keys": fmt.Sprintf("- name: lakom-e2e-garden-key\n  key: |-\n%s", indent(publicKeyPEM, "    ")),
-				}
-				return nil
+				keys, err := common.TrustedKeysYAML("lakom-e2e-garden-key", publicKeyPEM)
+				keysSecret.StringData = map[string]string{"keys": keys}
+				return err
 			})
 			Expect(err).ToNot(HaveOccurred())
 			DeferCleanup(func(ctx SpecContext) {
@@ -127,7 +126,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 
 			By("Enable the lakom garden extension with a trusted key")
 			patch := client.MergeFrom(gardenContext.Garden.DeepCopy())
-			Expect(common.AddOrUpdateGardenResourceReference(gardenContext.Garden, gardenTrustedKeysRefName, keysSecret, keysSecret.Name, gardenContext.GardenClient.Scheme())).To(Succeed())
+			Expect(common.AddOrUpdateGardenResourceReference(gardenContext.Garden, gardenTrustedKeysRefName, keysSecret, gardenContext.GardenClient.Scheme())).To(Succeed())
 			Expect(common.AddOrUpdateGardenLakomExtensionWithTrustedKeys(gardenContext.Garden, gardenTrustedKeysRefName)).To(Succeed())
 			Expect(gardenContext.GardenClient.Patch(ctx, gardenContext.Garden, patch)).To(Succeed())
 
@@ -201,13 +200,13 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 				Expect(gardenContext.GardenClient.Delete(ctx, ns)).To(Or(Succeed(), BeNotFoundError()))
 			})
 
-			signed := buildPodInNamespace("garden-signed", signedImageRef, gardenRuntimeWorkloadNamespace)
+			signed := common.BuildPod("garden-signed", signedImageRef, gardenRuntimeWorkloadNamespace)
 			Expect(gardenContext.GardenClient.Create(ctx, signed)).To(Succeed())
 			DeferCleanup(func(ctx SpecContext) {
 				Expect(gardenContext.GardenClient.Delete(ctx, signed)).To(Or(Succeed(), BeNotFoundError()))
 			})
 
-			unsigned := buildPodInNamespace("garden-unsigned", unsignedImageRef, gardenRuntimeWorkloadNamespace)
+			unsigned := common.BuildPod("garden-unsigned", unsignedImageRef, gardenRuntimeWorkloadNamespace)
 			err := gardenContext.GardenClient.Create(ctx, unsigned)
 			Expect(err).To(BeForbiddenError())
 			Expect(err.Error()).To(ContainSubstring("verify-signature.lakom.service.extensions.gardener.cloud"))
@@ -279,21 +278,6 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 		}, SpecTimeout(5*time.Minute))
 	})
 })
-
-// buildPodInNamespace mirrors buildPod but takes an explicit namespace (runtime cluster).
-func buildPodInNamespace(name, imageRef, namespace string) *corev1.Pod {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			Containers: []corev1.Container{{
-				Name:            "test",
-				Image:           imageRef,
-				ImagePullPolicy: corev1.PullNever,
-			}},
-		},
-	}
-}
 
 // buildControllerDeployment returns a minimal ControllerDeployment whose helm chart OCI ref is imageRef —
 // the field the lakom garden-virtual webhook extracts and verifies (helm.ociRepository). If Helm/OCIRepository

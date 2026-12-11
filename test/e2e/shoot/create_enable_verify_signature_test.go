@@ -2,13 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package e2e_test
+package shoot_test
 
 import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
-	"strings"
 	"time"
 
 	apislakom "github.com/gardener/gardener-extension-shoot-lakom-service/pkg/apis/lakom"
@@ -24,10 +23,6 @@ import (
 )
 
 const (
-	// localRegistry is the in-cluster registry of the local (kind-based) Gardener landscape. The test runner
-	// pushes images here and the lakom webhook (running on the seed) fetches manifests from the same address.
-	localRegistry = "registry.local.gardener.cloud:5001"
-
 	// verifyTestNamespace is the shoot namespace in which the signed/unsigned workload pods are created.
 	// With scope: Cluster lakom guards all namespaces, so a dedicated namespace keeps the test isolated
 	// from system workloads.
@@ -58,12 +53,12 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Push and sign a trusted image, push an untrusted image")
-			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-signed", localRegistry))
+			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-signed", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(common.SignImage(signedImage, signedRef, privateKey)).To(Succeed())
 			signedImageRef = signedRef
 
-			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-unsigned", localRegistry))
+			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-unsigned", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			unsignedImageRef = unsignedRef
 		})
@@ -98,14 +93,14 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			By("Create Secret with the trusted cosign public key")
 			ctx, cancel = context.WithTimeout(parentCtx, 1*time.Minute)
 			DeferCleanup(cancel)
+			keys, err := common.TrustedKeysYAML("lakom-e2e-key", publicKeyPEM)
+			Expect(err).ToNot(HaveOccurred())
 			keysSecret = &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					GenerateName: "lakom-e2e-keys-",
 					Namespace:    f.ProjectNamespace,
 				},
-				StringData: map[string]string{
-					"keys": fmt.Sprintf("- name: lakom-e2e-key\n  key: |-\n%s", indent(publicKeyPEM, "    ")),
-				},
+				StringData: map[string]string{"keys": keys},
 			}
 			Expect(f.GardenClient.Client().Create(ctx, keysSecret)).To(Succeed())
 
@@ -113,7 +108,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			ctx, cancel = context.WithTimeout(parentCtx, 15*time.Minute)
 			DeferCleanup(cancel)
 			Expect(f.UpdateShoot(ctx, f.Shoot, func(shoot *gardencorev1beta1.Shoot) error {
-				if err := common.AddOrUpdateShootResourceReference(shoot, trustedKeysResourceRefName, keysSecret, keysSecret.Name, f.GardenClient.Client().Scheme()); err != nil {
+				if err := common.AddOrUpdateShootResourceReference(shoot, trustedKeysResourceRefName, keysSecret, f.GardenClient.Client().Scheme()); err != nil {
 					return err
 				}
 				return common.AddOrUpdateShootLakomExtensionWithTrustedKeys(shoot, apislakom.Cluster, trustedKeysResourceRefName)
@@ -135,7 +130,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			By("Assert the signed image is admitted by the Lakom webhook")
 			ctx, cancel = context.WithTimeout(parentCtx, 2*time.Minute)
 			DeferCleanup(cancel)
-			signedPod := buildPod("signed-test", signedImageRef)
+			signedPod := common.BuildPod("signed-test", signedImageRef, verifyTestNamespace)
 			Expect(shootClient.Create(ctx, signedPod)).To(Succeed())
 			DeferCleanup(func() {
 				ctx, cancel := context.WithTimeout(parentCtx, 1*time.Minute)
@@ -144,24 +139,10 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			})
 
 			By("Assert the unsigned image is rejected by the Lakom webhook")
-			unsignedPod := buildPod("unsigned-test", unsignedImageRef)
-			err := shootClient.Create(ctx, unsignedPod)
+			unsignedPod := common.BuildPod("unsigned-test", unsignedImageRef, verifyTestNamespace)
+			err = shootClient.Create(ctx, unsignedPod)
 			Expect(err).To(BeForbiddenError())
 			Expect(err.Error()).To(ContainSubstring("verify-signature.lakom.service.extensions.gardener.cloud"))
 		})
 	})
 })
-
-// buildPod returns a Pod definition in the verify test namespace referencing the given image by digest.
-// The image is a randomly-generated OCI artifact that cannot actually start; the test only asserts on the
-// admission decision (Create succeeds or is denied), not on the Pod reaching a running state. Therefore the
-// image is never pulled by a node and imagePullPolicy is set to Never.
-func buildPod(name, imageRef string) *corev1.Pod {
-	return buildPodInNamespace(name, imageRef, verifyTestNamespace)
-}
-
-// indent prefixes every line of s with the given prefix. A trailing newline (e.g. the one pem.EncodeToMemory
-// appends) would otherwise yield a final prefix-only whitespace line, so it is trimmed first.
-func indent(s, prefix string) string {
-	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
-}

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package e2e_test
+package seed_test
 
 import (
 	"crypto/ecdsa"
@@ -76,12 +76,12 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Push+sign a trusted image, push an untrusted image")
-			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-seed-signed", localRegistry))
+			signedImage, signedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-seed-signed", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(common.SignImage(signedImage, signedRef, privateKey)).To(Succeed())
 			signedImageRef = signedRef
 
-			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-seed-unsigned", localRegistry))
+			_, unsignedRef, err := common.PushRandomImage(fmt.Sprintf("%s/lakom-e2e-seed-unsigned", common.LocalRegistry))
 			Expect(err).ToNot(HaveOccurred())
 			unsignedImageRef = unsignedRef
 
@@ -105,10 +105,11 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			// Use GetAndCreateOrMergePatch so a Secret left over from a previous run (possibly carrying a
 			// different key) is updated to the key generated above, rather than kept stale.
 			_, err = controllerutils.GetAndCreateOrMergePatch(ctx, seedContext.GardenClient, keysSecret, func() error {
-				keysSecret.StringData = map[string]string{
-					"keys": fmt.Sprintf("- name: lakom-e2e-seed-key\n  key: |-\n%s", indent(publicKeyPEM, "    ")),
-				}
-				return nil
+				// Since gardener v1.157 (AllowlistSeedReferences), a Secret referenced in Seed.Spec.Resources must
+				// allowlist the seed, otherwise the Seed update is rejected.
+				keys, err := common.TrustedKeysYAML("lakom-e2e-seed-key", publicKeyPEM)
+				keysSecret.StringData = map[string]string{"keys": keys}
+				return err
 			})
 			Expect(err).ToNot(HaveOccurred())
 			DeferCleanup(func(ctx SpecContext) {
@@ -117,7 +118,7 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 
 			By("Enable the lakom seed extension with a trusted key")
 			patch := client.MergeFrom(seedContext.Seed.DeepCopy())
-			Expect(common.AddOrUpdateSeedResourceReference(seedContext.Seed, seedTrustedKeysRefName, keysSecret, keysSecret.Name, seedContext.GardenClient.Scheme())).To(Succeed())
+			Expect(common.AddOrUpdateSeedResourceReference(seedContext.Seed, seedTrustedKeysRefName, keysSecret, seedContext.GardenClient.Scheme())).To(Succeed())
 			Expect(common.AddOrUpdateSeedLakomExtensionWithTrustedKeys(seedContext.Seed, seedTrustedKeysRefName)).To(Succeed())
 			Expect(seedContext.GardenClient.Patch(ctx, seedContext.Seed, patch)).To(Succeed())
 
@@ -139,12 +140,11 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 		}, NodeTimeout(5*time.Minute))
 
 		// Initialize the seed client from the "seed-local" kubeconfig Secret in the garden cluster's "garden"
-		// namespace. Registers its own It node and must run before any spec touching seedContext.SeedClient.
+		// namespace. Must run before any spec touching seedContext.SeedClient.
 		gardenerseed.ItShouldInitializeSeedClient(seedContext)
 
 		// Enabling the extension changed Seed.Spec, which triggers a gardenlet reconcile. Force the reconcile
-		// explicitly and wait for the Seed to become ready before asserting on the deployed workload, reusing
-		// gardener's own helpers rather than a hand-rolled wait. Each registers its own It node.
+		// explicitly and wait for the Seed to become ready before asserting on the deployed workload.
 		gardenerseed.ItShouldAnnotateSeed(seedContext, map[string]string{
 			v1beta1constants.GardenerOperation: v1beta1constants.GardenerOperationReconcile,
 		})
@@ -177,12 +177,12 @@ var _ = Describe("Lakom Extension Tests", Label("Lakom"), func() {
 			// deleting) the signed pod first also warms that connection and the signature cache before the
 			// negative assertion below.
 			Eventually(ctx, func(g Gomega) {
-				signed := buildPodInNamespace("seed-signed", signedImageRef, seedWorkloadNamespace)
+				signed := common.BuildPod("seed-signed", signedImageRef, seedWorkloadNamespace)
 				g.Expect(seedContext.SeedClient.Create(ctx, signed)).To(Succeed())
 				g.Expect(seedContext.SeedClient.Delete(ctx, signed)).To(Or(Succeed(), BeNotFoundError()))
 			}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 
-			unsigned := buildPodInNamespace("seed-unsigned", unsignedImageRef, seedWorkloadNamespace)
+			unsigned := common.BuildPod("seed-unsigned", unsignedImageRef, seedWorkloadNamespace)
 			err := seedContext.SeedClient.Create(ctx, unsigned)
 			Expect(err).To(BeForbiddenError())
 			Expect(err.Error()).To(ContainSubstring("verify-signature.lakom.service.extensions.gardener.cloud"))

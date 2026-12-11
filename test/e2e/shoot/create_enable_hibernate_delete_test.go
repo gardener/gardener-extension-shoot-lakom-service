@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package e2e_test
+package shoot_test
 
 import (
 	"context"
