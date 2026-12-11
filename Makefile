@@ -25,6 +25,10 @@ CACHE_REFRESH_INTERVAL      ?= 30s
 KUBECONFIG                  ?= $(HOME)/.kube/config
 TARGET_PLATFORMS            ?= linux/$(shell go env GOARCH)
 PARALLEL_MODE               := sequential
+PARALLEL_E2E_TESTS          := 3
+GARDENER_REPO_ROOT          ?= $(REPO_ROOT)/gardener
+RUNTIME_KUBECONFIG          := $(GARDENER_REPO_ROOT)/dev-setup/kubeconfigs/runtime/kubeconfig
+VIRTUAL_KUBECONFIG          := $(GARDENER_REPO_ROOT)/dev-setup/kubeconfigs/virtual-garden/kubeconfig
 
 TOOLS_DIR := $(HACK_DIR)/tools
 include $(GARDENER_HACK_DIR)/tools.mk
@@ -154,8 +158,35 @@ test-cov:
 test-clean:
 	@bash $(GARDENER_HACK_DIR)/test-cover-clean.sh
 
+# test-e2e-local runs all e2e suites against a running local landscape with the extension already deployed
+# (extension-operator-up). The lifecycle suite runs before the e2e configuration is applied.
+.PHONY: test-e2e-local
+test-e2e-local:
+	$(MAKE) test-e2e-local-lifecycle
+	KUBECONFIG=$(RUNTIME_KUBECONFIG) $(MAKE) extension-operator-e2e-up
+	$(MAKE) test-e2e-local-signature
+	$(MAKE) test-e2e-local-garden
+	$(MAKE) test-e2e-local-seed
+	KUBECONFIG=$(RUNTIME_KUBECONFIG) $(MAKE) extension-operator-e2e-down
+
+.PHONY: test-e2e-local-lifecycle
+test-e2e-local-lifecycle: $(GINKGO)
+	KUBECONFIG=$(VIRTUAL_KUBECONFIG) ./hack/test-e2e-local.sh --procs=$(PARALLEL_E2E_TESTS) --label-filter="Lakom && !signature-verification" ./test/e2e/shoot/...
+
+.PHONY: test-e2e-local-signature
+test-e2e-local-signature: $(GINKGO)
+	KUBECONFIG=$(VIRTUAL_KUBECONFIG) ./hack/test-e2e-local.sh --procs=$(PARALLEL_E2E_TESTS) --label-filter="Lakom && signature-verification" ./test/e2e/shoot/...
+
+.PHONY: test-e2e-local-garden
+test-e2e-local-garden: $(GINKGO)
+	KUBECONFIG=$(RUNTIME_KUBECONFIG) ./hack/test-e2e-local.sh --procs=$(PARALLEL_E2E_TESTS) --label-filter="Lakom" ./test/e2e/garden/...
+
+.PHONY: test-e2e-local-seed
+test-e2e-local-seed: $(GINKGO)
+	KUBECONFIG=$(VIRTUAL_KUBECONFIG) ./hack/test-e2e-local.sh --procs=$(PARALLEL_E2E_TESTS) --label-filter="Lakom" ./test/e2e/seed/...
+
 .PHONY: ci-e2e-kind
-ci-e2e-kind:
+ci-e2e-kind: $(KIND) $(YQ)
 	./hack/ci-e2e-kind.sh
 
 .PHONY: verify
@@ -182,3 +213,9 @@ extension-operator-up: $(SKAFFOLD) $(KIND) $(HELM) $(KUBECTL)
 
 extension-operator-down: $(SKAFFOLD) $(HELM) $(KUBECTL)
 	$(SKAFFOLD) delete
+
+extension-operator-e2e-up: $(KUBECTL)
+	@$(HACK_DIR)/extension-operator-e2e-configure.sh up
+
+extension-operator-e2e-down: $(KUBECTL)
+	@$(HACK_DIR)/extension-operator-e2e-configure.sh down
