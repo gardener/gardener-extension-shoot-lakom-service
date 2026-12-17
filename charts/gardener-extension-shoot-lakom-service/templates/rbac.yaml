@@ -51,6 +51,7 @@ rules:
   {{- if (or .Values.gardener.runtimeCluster (.Values | merge (dict) | dig "gardener" "runtimeCluster" "enabled" false)) }}
   - create
   - delete
+  - patch
   {{- end }}
   - get
   - list

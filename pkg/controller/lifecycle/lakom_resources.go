@@ -140,7 +140,21 @@ type lakomResourceOptions struct {
 	deploymentLabels      map[string]string
 	deploymentAnnotations map[string]string
 	priorityClassName     string
-	serviceMonitorSuffix  string
+	prometheusInstance    string
+
+	// dashboardType empty means that no dashboard is deployed.
+	dashboardType      string
+	dashboardNamespace string
+
+	// apiserverAdmissionObservability requires the scraping Prometheus to also scrape the apiserver calling the webhook.
+	apiserverAdmissionObservability bool
+
+	// crossNamespaceScrape is set if the scraping Prometheus runs in another namespace (garden) than the Service.
+	crossNamespaceScrape bool
+
+	// seedScrapeEgressPolicy is set for the seed flavour only, as GRM does not manage NetworkPolicies for kube-system.
+	seedScrapeEgressPolicy bool
+
 	useInClusterAuth      bool
 	genericKubeconfigName string
 	accessSecretName      string
@@ -334,15 +348,24 @@ func getLakomObjects(opts lakomResourceOptions) ([]client.Object, error) {
 		return nil, err
 	}
 
+	serviceAnnotations := map[string]string{
+		scrapeTargetsAllowedPortsAnnotation(opts.prometheusInstance):                 `[{"protocol":"TCP","port":` + metricsPort.String() + `}]`,
+		"networking.resources.gardener.cloud/from-all-webhook-targets-allowed-ports": `[{"protocol":"TCP","port":` + serverPort.String() + `}]`,
+	}
+	if opts.crossNamespaceScrape {
+		serviceAnnotations["networking.resources.gardener.cloud/namespace-selectors"] = `[{"matchLabels":{"kubernetes.io/metadata.name":"garden"}}]`
+		serviceAnnotations["networking.resources.gardener.cloud/pod-label-selector-namespace-alias"] = "extensions"
+
+		// The runtime kube-apiserver runs in the host network, hence it cannot be matched by a pod selector.
+		serviceAnnotations["networking.resources.gardener.cloud/from-world-to-ports"] = `[{"protocol":"TCP","port":` + serverPort.String() + `}]`
+	}
+
 	lakomService := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      opts.serviceName,
-			Namespace: opts.namespace,
-			Labels:    getLabels(),
-			Annotations: map[string]string{
-				"networking.resources.gardener.cloud/from-all-scrape-targets-allowed-ports":  `[{"protocol":"TCP","port":` + metricsPort.String() + `}]`,
-				"networking.resources.gardener.cloud/from-all-webhook-targets-allowed-ports": `[{"protocol":"TCP","port":` + serverPort.String() + `}]`,
-			},
+			Name:        opts.serviceName,
+			Namespace:   opts.namespace,
+			Labels:      getLabels(),
+			Annotations: serviceAnnotations,
 		},
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
@@ -428,18 +451,34 @@ func getLakomObjects(opts lakomResourceOptions) ([]client.Object, error) {
 		},
 	)
 
-	// TODO(h-mavrodiev): Remove conditinal after support for seed extension monitoring is implemented. (See issue #55)
-	if opts.serviceMonitorSuffix != "seed" {
-		objects = append(objects, &monitoringv1.ServiceMonitor{
-			ObjectMeta: monitoringutils.ConfigObjectMeta(opts.serviceName, opts.namespace, opts.serviceMonitorSuffix),
+	objects = append(objects,
+		&monitoringv1.ServiceMonitor{
+			ObjectMeta: monitoringutils.ConfigObjectMeta(opts.serviceName, opts.namespace, opts.prometheusInstance),
 			Spec: monitoringv1.ServiceMonitorSpec{
-				Selector: metav1.LabelSelector{MatchLabels: opts.podLabels},
+				// Must match the Service labels, opts.podLabels may contain labels the Service does not have.
+				Selector: metav1.LabelSelector{MatchLabels: getLabels()},
 				Endpoints: []monitoringv1.Endpoint{{
 					Port:                 "metrics",
 					MetricRelabelConfigs: monitoringutils.StandardMetricRelabelConfig("lakom_.*", "controller_runtime_webhook_.*"),
 				}},
 			},
-		})
+		},
+		newPrometheusRule(opts.serviceName, opts.namespace, opts.prometheusInstance, opts.apiserverAdmissionObservability),
+	)
+
+	if opts.seedScrapeEgressPolicy {
+		objects = append(objects, newSeedScrapeEgressNetworkPolicy(opts.serviceName, opts.namespace, opts.podLabels, metricsPort))
+	}
+
+	if opts.dashboardType != "" {
+		objects = append(objects, newDashboardConfigMap(
+			opts.serviceName,
+			opts.dashboardNamespace,
+			opts.dashboardType,
+			dashboardUID(opts.dashboardType),
+			dashboardTitle(opts.dashboardType),
+			opts.apiserverAdmissionObservability,
+		))
 	}
 
 	return objects, nil
@@ -465,23 +504,26 @@ func getShootRuntimeObjects(
 	})
 
 	return getLakomObjects(lakomResourceOptions{
-		replicas:                    lakomReplicas,
-		serverTLSSecretName:         serverTLSSecretName,
-		lakomPublicKeysConfig:       string(clusterCtx.lakomPublicKeysConfig),
-		image:                       clusterCtx.image,
-		useOnlyImagePullSecrets:     useOnlyImagePullSecrets,
-		allowUntrustedImages:        allowUntrustedImages,
-		allowInsecureRegistries:     allowInsecureRegistries,
-		topologyAwareRoutingEnabled: clusterCtx.topologyAwareRoutingEnabled,
-		k8sVersion:                  clusterCtx.kubernetesVersion,
-		serviceName:                 serviceName,
-		namespace:                   clusterCtx.namespace,
-		podLabels:                   baseLabels,
-		deploymentLabels:            deploymentLabels,
-		priorityClassName:           v1beta1constants.PriorityClassNameShootControlPlane300,
-		serviceMonitorSuffix:        "shoot",
-		genericKubeconfigName:       clusterCtx.genericTokenKubeconfigName,
-		accessSecretName:            shootAccessSecretName,
+		replicas:                        lakomReplicas,
+		serverTLSSecretName:             serverTLSSecretName,
+		lakomPublicKeysConfig:           string(clusterCtx.lakomPublicKeysConfig),
+		image:                           clusterCtx.image,
+		useOnlyImagePullSecrets:         useOnlyImagePullSecrets,
+		allowUntrustedImages:            allowUntrustedImages,
+		allowInsecureRegistries:         allowInsecureRegistries,
+		topologyAwareRoutingEnabled:     clusterCtx.topologyAwareRoutingEnabled,
+		k8sVersion:                      clusterCtx.kubernetesVersion,
+		serviceName:                     serviceName,
+		namespace:                       clusterCtx.namespace,
+		podLabels:                       baseLabels,
+		deploymentLabels:                deploymentLabels,
+		priorityClassName:               v1beta1constants.PriorityClassNameShootControlPlane300,
+		prometheusInstance:              "shoot",
+		dashboardType:                   "shoot",
+		dashboardNamespace:              clusterCtx.namespace,
+		apiserverAdmissionObservability: true,
+		genericKubeconfigName:           clusterCtx.genericTokenKubeconfigName,
+		accessSecretName:                shootAccessSecretName,
 	})
 }
 
@@ -519,9 +561,13 @@ func getSeedRuntimeObjects(
 		deploymentAnnotations: map[string]string{
 			resourcesv1alpha1.DeleteOnInvalidUpdate: "true",
 		},
-		priorityClassName:    v1beta1constants.PriorityClassNameSeedSystem900,
-		serviceMonitorSuffix: "seed",
-		useInClusterAuth:     true,
+		priorityClassName:      v1beta1constants.PriorityClassNameSeedSystem900,
+		prometheusInstance:     "seed",
+		dashboardType:          "seed",
+		dashboardNamespace:     v1beta1constants.GardenNamespace,
+		crossNamespaceScrape:   true,
+		seedScrapeEgressPolicy: true,
+		useInClusterAuth:       true,
 	})
 }
 
@@ -557,7 +603,7 @@ func getGardenVirtualObjects(
 		podLabels:                   baseLabels,
 		deploymentLabels:            deploymentLabels,
 		priorityClassName:           v1beta1constants.PriorityClassNameGardenSystem200,
-		serviceMonitorSuffix:        "garden-virtual",
+		prometheusInstance:          "garden",
 		genericKubeconfigName:       clusterCtx.genericTokenKubeconfigName,
 		accessSecretName:            accessSecretName,
 	})
@@ -575,26 +621,32 @@ func getGardenRuntimeObjects(
 	deploymentLabels := utils.MergeStringMaps(baseLabels, map[string]string{
 		v1beta1constants.LabelNetworkPolicyToDNS:              v1beta1constants.LabelNetworkPolicyAllowed,
 		v1beta1constants.LabelNetworkPolicyToPublicNetworks:   v1beta1constants.LabelNetworkPolicyAllowed,
+		v1beta1constants.LabelNetworkPolicyToPrivateNetworks:  v1beta1constants.LabelNetworkPolicyAllowed,
 		v1beta1constants.LabelNetworkPolicyToRuntimeAPIServer: v1beta1constants.LabelNetworkPolicyAllowed,
 		v1beta1constants.LabelNetworkPolicyToBlockedCIDRs:     v1beta1constants.LabelNetworkPolicyAllowed,
 	})
+	// garden-runtime and garden-virtual share the garden Prometheus, so only this one gets the apiserver panels/alert.
 	return getLakomObjects(lakomResourceOptions{
-		replicas:                    lakomReplicas,
-		serverTLSSecretName:         serverTLSSecretName,
-		lakomPublicKeysConfig:       string(clusterCtx.lakomPublicKeysConfig),
-		image:                       clusterCtx.image,
-		useOnlyImagePullSecrets:     useOnlyImagePullSecrets,
-		allowUntrustedImages:        allowUntrustedImages,
-		allowInsecureRegistries:     allowInsecureRegistries,
-		topologyAwareRoutingEnabled: clusterCtx.topologyAwareRoutingEnabled,
-		k8sVersion:                  clusterCtx.kubernetesVersion,
-		serviceName:                 constants.GardenRuntimeExtensionServiceName,
-		namespace:                   constants.LakomSystemNamespaceName,
-		podLabels:                   baseLabels,
-		deploymentLabels:            deploymentLabels,
-		priorityClassName:           v1beta1constants.PriorityClassNameGardenSystem200,
-		serviceMonitorSuffix:        "garden-runtime",
-		useInClusterAuth:            true,
+		replicas:                        lakomReplicas,
+		serverTLSSecretName:             serverTLSSecretName,
+		lakomPublicKeysConfig:           string(clusterCtx.lakomPublicKeysConfig),
+		image:                           clusterCtx.image,
+		useOnlyImagePullSecrets:         useOnlyImagePullSecrets,
+		allowUntrustedImages:            allowUntrustedImages,
+		allowInsecureRegistries:         allowInsecureRegistries,
+		topologyAwareRoutingEnabled:     clusterCtx.topologyAwareRoutingEnabled,
+		k8sVersion:                      clusterCtx.kubernetesVersion,
+		serviceName:                     constants.GardenRuntimeExtensionServiceName,
+		namespace:                       constants.LakomSystemNamespaceName,
+		podLabels:                       baseLabels,
+		deploymentLabels:                deploymentLabels,
+		priorityClassName:               v1beta1constants.PriorityClassNameGardenSystem200,
+		prometheusInstance:              "garden",
+		dashboardType:                   "garden",
+		dashboardNamespace:              v1beta1constants.GardenNamespace,
+		apiserverAdmissionObservability: true,
+		crossNamespaceScrape:            true,
+		useInClusterAuth:                true,
 	})
 }
 

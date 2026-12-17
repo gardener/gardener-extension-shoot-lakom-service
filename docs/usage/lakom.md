@@ -52,6 +52,7 @@ publicKeys:
 ```
 
 Here:
+
 - `name` is logical human friendly name of the key.
 - `algorithm` is the algorithm that has to be used to verify the signature, see [Supported RSA Signature Verification Algorithms](#supported-rsa-signature-verification-algorithms) for the list of supported algorithms.
 - `key` is the cryptographic public key that will be used for image signature validation.
@@ -69,6 +70,7 @@ Here:
 
 By default, Lakom validates only `Pod` resources in the clusters that it covers.
 However, it also has the capabilities to validate the following Gardener specific resources:
+
 - `core.gardener.cloud/v1.ControllerDeployments`
 - `seedmanagement.gardener.cloud/v1alpha1.Gardenlets`
 - `operator.gardener.cloud/v1alpha1.Extensions`
@@ -79,3 +81,43 @@ However, it also has the capabilities to validate the following Gardener specifi
 > Make sure that they are registered with the same group & versions as the ones listed above.
 > Any difference will cause Lakom to skip validation and approve the request,
 > making it a security risk.
+
+## Monitoring
+
+Lakom exposes Prometheus metrics on the `--metrics-bind-address` port (`:8080` by default). Each lakom
+deployment flavour is integrated with the Gardener monitoring stack
+([logging-and-monitoring](https://github.com/gardener/gardener/blob/master/docs/extensions/logging-and-monitoring.md)):
+a `ServiceMonitor` registers the metrics endpoint with the appropriate Prometheus (`shoot`, `seed` or
+`garden`), and a `PrometheusRule` plus a Plutono dashboard (`ConfigMap` labelled
+`dashboard.monitoring.gardener.cloud/<type>`) are deployed next to it.
+
+The seed-class lakom runs in the seed's `kube-system` namespace. That namespace is not reconciled by the
+gardener-resource-manager NetworkPolicy controllers, so the extension additionally deploys a dedicated
+egress `NetworkPolicy` (in the `garden` namespace) that lets the seed Prometheus scrape the lakom metrics
+endpoint - the `from-all-seed-scrape-targets` Service annotation alone is inert for `kube-system`.
+
+> [!NOTE]
+> Seed monitoring is only provided when lakom is deployed to the seed as a seed-class extension, i.e.
+> `shoot-lakom-service` is listed in the Seed's `spec.extensions`. The legacy seed bootstrap controller
+> (used when it is not listed) does not deploy any monitoring resources.
+
+Two classes of metrics are relevant:
+
+- **Lakom's own metrics** (`lakom_admission_controller_*`): what lakom did internally - tag resolutions,
+  signature checks, cache hit/miss and their error counts. These are collected and dashboarded/alerted for
+  **all** flavours (shoot, seed, garden).
+- **kube-apiserver dynamic-admission metrics** (`apiserver_admission_webhook_*`): how the kube-apiserver
+  experienced the lakom webhook - rejection counts (including `error_type="calling_webhook_error"`, i.e.
+  the `Fail`-policy webhook could not be reached and admission was blocked), apiserver&rarr;webhook
+  round-trip duration, and request volume. These are emitted by the kube-apiserver, not by lakom.
+
+> [!NOTE]
+> The apiserver dynamic-admission panels and alert are included **only on the shoot and garden
+> dashboards**, and they only cover webhooks called by an apiserver that Gardener's monitoring scrapes.
+>
+> Gardener does not scrape the kube-apiserver of the runtime and seed clusters themselves (on managed
+> clusters it is often not even reachable), so for the **seed** and **garden-runtime** flavours only lakom's
+> own metrics are available. Their `LakomDown` and error-rate alerts still detect an unavailable or failing
+> lakom, but a webhook that is healthy yet unreachable *from the apiserver* (e.g. due to a NetworkPolicy
+> regression on the webhook port) is not detected. Closing this gap would require an upstream Gardener
+> change (scraping the runtime/seed kube-apiserver's admission metrics).

@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: Contributors to the Gardener project
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Local-setup only. The garden-class extension deploys the garden-runtime lakom into the lakom-system namespace and
+# enrolls it for the gardener-resource-manager NetworkPolicy controllers, which brings a deny-all policy. The
+# allow-to-public/private-networks policies deliberately exclude the kind network (172.18.0.0/24), which is where
+# the local registry (registry.local.gardener.cloud) lives. Without the policy below lakom cannot resolve tags or
+# verify signatures of locally built images, and the pods it gates (e.g. garden-virtual lakom) never get admitted.
+#
+# The namespace is created here as well so that the NetworkPolicy can be applied before the extension reconciles
+# the Garden. The extension merge-patches its own labels onto the existing namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lakom-system
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-lakom-to-kind-network
+  namespace: lakom-system
+  annotations:
+    gardener.cloud/description: Allows egress from the lakom pods to all containers in the kind docker network, e.g.
+      the local registry. Local-setup only.
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lakom
+  # The egress rules are the same as in gardener's allow-to-kind-network NetworkPolicy of the provider-local
+  # extension, see https://github.com/gardener/gardener/blob/master/charts/gardener/provider-local/templates/networkpolicy.yaml
+  egress:
+  - to:
+    # kind network CIDR
+    - ipBlock:
+        cidr: 172.18.0.0/24
+    - ipBlock:
+        cidr: fd00:10::/64
+    # range for "load balancer" IPs (added to loopback interface on host)
+    - ipBlock:
+        cidr: 172.18.255.0/24
+    - ipBlock:
+        cidr: fd00:ff::/64
+  policyTypes:
+  - Egress
+---
+# Same as above for the garden-virtual lakom, which runs in the garden namespace (also deny-all with the kind network
+# excluded). It validates OCI artifacts of resources in the virtual garden, e.g. ControllerDeployment helm charts
+# pushed to the local registry.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-lakom-garden-virtual-to-kind-network
+  namespace: garden
+  annotations:
+    gardener.cloud/description: Allows egress from the garden-virtual lakom pods to all containers in the kind docker
+      network, e.g. the local registry. Local-setup only.
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lakom
+      app.kubernetes.io/instance: extension-shoot-lakom-service-garden-virtual
+  egress:
+  - to:
+    - ipBlock:
+        cidr: 172.18.0.0/24
+    - ipBlock:
+        cidr: fd00:10::/64
+    - ipBlock:
+        cidr: 172.18.255.0/24
+    - ipBlock:
+        cidr: fd00:ff::/64
+  policyTypes:
+  - Egress

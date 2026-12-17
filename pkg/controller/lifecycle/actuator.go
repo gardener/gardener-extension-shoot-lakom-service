@@ -27,6 +27,7 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"github.com/gardener/gardener/pkg/client/kubernetes"
+	"github.com/gardener/gardener/pkg/controllerutils"
 	"github.com/gardener/gardener/pkg/extensions"
 	"github.com/gardener/gardener/pkg/utils"
 	gardenerutils "github.com/gardener/gardener/pkg/utils/gardener"
@@ -255,9 +256,13 @@ func (a *actuator) reconcileSeed(ctx context.Context, logger logr.Logger, ex *ex
 
 // reconcileGarden reconciles extension resources of class garden.
 func (a *actuator) reconcileGarden(ctx context.Context, logger logr.Logger, ex *extensionsv1alpha1.Extension) error {
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: constants.LakomSystemNamespaceName}}
-	if err := client.IgnoreAlreadyExists(a.client.Create(ctx, ns)); err != nil {
-		return fmt.Errorf("failed to create namespace %s: %w", constants.LakomSystemNamespaceName, err)
+	lakomSystemNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: constants.LakomSystemNamespaceName}}
+	if _, err := controllerutils.GetAndCreateOrMergePatch(ctx, a.client, lakomSystemNamespace, func() error {
+		metav1.SetMetaDataLabel(&lakomSystemNamespace.ObjectMeta, v1beta1constants.GardenRole, v1beta1constants.GardenRoleExtension)
+		metav1.SetMetaDataLabel(&lakomSystemNamespace.ObjectMeta, v1beta1constants.LabelNetworkPolicyAccessTargetAPIServer, v1beta1constants.LabelNetworkPolicyAllowed)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to create or update namespace %s: %w", constants.LakomSystemNamespaceName, err)
 	}
 
 	clusterCtx, err := a.buildGardenClusterContext(ctx, logger, ex)

@@ -6,6 +6,7 @@ kind: Kustomization
 
 resources:
 - extension.yaml
+- lakom-system.yaml
 
 patches:
 - path: patch-imagevector-overwrite.yaml
