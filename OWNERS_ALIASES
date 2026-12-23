@@ -3,10 +3,10 @@
 aliases:
   gardener-extension-shoot-lakom-service-reviewers:
   - dimityrmirchev
-  - rrhubenov
-  - vpnachev
-  - theoddora
   - h-mavrodiev
+  - rrhubenov
+  - theoddora
+  - vpnachev
   gardener-extension-shoot-lakom-service-approvers:
   - dimityrmirchev
   - rrhubenov
