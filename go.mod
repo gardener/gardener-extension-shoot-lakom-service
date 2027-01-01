@@ -7,7 +7,7 @@ require (
 	github.com/gardener/gardener v1.156.1
 	github.com/gardener/gardener/hack/tools v1.156.1
 	github.com/gardener/gardener/pkg/apis v1.156.1
-	github.com/gardener/service-account-issuer-discovery v0.14.0
+	github.com/gardener/service-account-issuer-discovery v0.15.0
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-containerregistry/pkg/authn/k8schain v0.0.0-20251113034745-2bb5bb01b8d9
